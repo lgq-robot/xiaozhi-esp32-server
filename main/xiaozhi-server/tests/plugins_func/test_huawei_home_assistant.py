@@ -12,13 +12,20 @@ from plugins_func.register import Action
 
 
 class FakeResponse:
-    def __init__(self, status_code=200):
+    def __init__(self, status_code=200, payload=None):
         self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
 
 
 class FakeAsyncClient:
     calls = []
+    get_calls = []
     status_code = 200
+    get_status_code = 200
+    states = []
 
     def __init__(self, *args, **kwargs):
         self.timeout = kwargs.get("timeout")
@@ -35,11 +42,35 @@ class FakeAsyncClient:
         )
         return FakeResponse(self.__class__.status_code)
 
+    async def get(self, url, headers=None):
+        self.__class__.get_calls.append({"url": url, "headers": headers or {}})
+        return FakeResponse(self.__class__.get_status_code, self.__class__.states)
+
 
 @pytest.fixture
 def fake_httpx(monkeypatch):
     FakeAsyncClient.calls = []
+    FakeAsyncClient.get_calls = []
     FakeAsyncClient.status_code = 200
+    FakeAsyncClient.get_status_code = 200
+    FakeAsyncClient.states = [
+        {
+            "entity_id": "button.pura_80_ultra_ring_device",
+            "attributes": {"friendly_name": "P80 响铃"},
+        },
+        {
+            "entity_id": "button.pura70_ring_device",
+            "attributes": {"friendly_name": "P70 响铃"},
+        },
+        {
+            "entity_id": "button.187_39de_p60_ring_device",
+            "attributes": {"friendly_name": "P60 响铃"},
+        },
+        {
+            "entity_id": "button.xiao_qi_de_matepad_pro_ring_device",
+            "attributes": {"friendly_name": "Pad 响铃"},
+        },
+    ]
     monkeypatch.setattr(
         "plugins_func.functions.huawei_home_assistant.httpx.AsyncClient",
         FakeAsyncClient,
@@ -60,23 +91,23 @@ def _conn(default_device=None):
                         "device_id": "speaker-device-id",
                     },
                     "huawei_devices": {
-                        "pura80ultra": {
-                            "name": "Pura 80 Ultra",
+                        "p80": {
+                            "name": "P80",
                             "ring_entity_id": "button.pura_80_ultra_ring_device",
-                            "aliases": ["Pura 80", "80 Ultra"],
+                            "aliases": ["Pura 80 Ultra", "Pura 80"],
                         },
-                        "pura70": {
-                            "name": "Pura70",
+                        "p70": {
+                            "name": "P70",
                             "ring_entity_id": "button.pura70_ring_device",
-                            "aliases": ["Pura 70"],
+                            "aliases": ["Pura70", "Pura 70"],
                         },
                         "p60": {
                             "name": "P60",
                             "ring_entity_id": "button.187_39de_p60_ring_device",
                             "aliases": ["187 P60"],
                         },
-                        "matepadpro": {
-                            "name": "小七的MatePad Pro",
+                        "pad": {
+                            "name": "Pad",
                             "ring_entity_id": "button.xiao_qi_de_matepad_pro_ring_device",
                             "aliases": ["MatePad", "MatePad Pro", "平板"],
                         },
@@ -147,28 +178,38 @@ async def test_speaker_tts_rejects_empty_and_long_text(fake_httpx):
 
 
 async def test_find_device_by_name_and_alias(fake_httpx):
-    first = await find_huawei_device(_conn(), device="Pura 80 Ultra手机")
+    first = await find_huawei_device(_conn(), device="P80手机")
     assert first.action == Action.RECORD
     assert fake_httpx.calls[-1]["url"].endswith("/api/services/button/press")
     assert fake_httpx.calls[-1]["json"] == {
         "entity_id": "button.pura_80_ultra_ring_device"
     }
+    assert fake_httpx.get_calls[-1]["url"].endswith("/api/states")
 
-    second = await find_huawei_device(_conn(), device="matepad pro")
+    second = await find_huawei_device(_conn(), device="Pad")
     assert second.action == Action.RECORD
     assert fake_httpx.calls[-1]["json"] == {
         "entity_id": "button.xiao_qi_de_matepad_pro_ring_device"
     }
 
 
+async def test_find_device_follows_current_ha_friendly_name(fake_httpx):
+    fake_httpx.states[0]["attributes"]["friendly_name"] = "客厅主力机 响铃"
+    result = await find_huawei_device(_conn(), device="客厅主力机")
+    assert result.action == Action.RECORD
+    assert fake_httpx.calls[-1]["json"] == {
+        "entity_id": "button.pura_80_ultra_ring_device"
+    }
+
+
 async def test_find_device_uses_default_only_when_configured(fake_httpx):
     no_default = await find_huawei_device(_conn(), device="我的手机")
     assert no_default.action == Action.RESPONSE
-    assert "Pura 80 Ultra" in no_default.response
+    assert "P80" in no_default.response
     assert fake_httpx.calls == []
 
     with_default = await find_huawei_device(
-        _conn(default_device="pura70"), device="我的手机"
+        _conn(default_device="p70"), device="我的手机"
     )
     assert with_default.action == Action.RECORD
     assert fake_httpx.calls[-1]["json"] == {
@@ -185,7 +226,7 @@ async def test_find_device_rejects_unknown_name(fake_httpx):
 
 async def test_ha_auth_error_is_reported_without_leaking_token(fake_httpx):
     fake_httpx.status_code = 401
-    result = await find_huawei_device(_conn(), device="Pura70")
+    result = await find_huawei_device(_conn(), device="P70")
     assert result.action == Action.ERROR
     assert "令牌无效" in result.result
     assert "test-token" not in result.result

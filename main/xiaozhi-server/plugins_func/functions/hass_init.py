@@ -58,7 +58,8 @@ def append_devices_to_prompt(conn):
                 conn.prompt += (
                     "控制客厅华为 AI 音箱 2e 时必须调用 control_huawei_speaker；"
                     "查找或响铃已接入 Home Assistant 的华为手机、平板时，必须调用 "
-                    "find_huawei_device。不要自行猜测 entity_id，也不要直接调用其他 "
+                    "find_huawei_device。设备名称以 Home Assistant 当前设置为准；"
+                    "不要自行猜测 entity_id，也不要直接调用其他 "
                     "Home Assistant 服务。\n"
                 )
             # 更新提示词

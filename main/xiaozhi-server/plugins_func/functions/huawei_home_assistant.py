@@ -156,6 +156,36 @@ async def _post_ha_service(
         raise RuntimeError(f"Home Assistant 返回 HTTP {response.status_code}")
 
 
+async def _get_ha_states(base_url: str, api_key: str) -> dict[str, dict[str, Any]]:
+    url = f"{base_url}/api/states"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    timeout = httpx.Timeout(10.0, connect=3.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url, headers=headers)
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("Home Assistant 请求超时") from exc
+    except httpx.RequestError as exc:
+        raise RuntimeError("无法连接 Home Assistant") from exc
+
+    if response.status_code >= 400:
+        if response.status_code in (401, 403):
+            raise RuntimeError("Home Assistant 访问令牌无效或无权限")
+        raise RuntimeError(f"Home Assistant 返回 HTTP {response.status_code}")
+
+    payload = response.json()
+    if not isinstance(payload, list):
+        raise RuntimeError("Home Assistant 状态响应格式异常")
+    return {
+        str(item.get("entity_id")): item
+        for item in payload
+        if isinstance(item, dict) and item.get("entity_id")
+    }
+
+
 def _get_speaker_config(config: dict[str, Any]) -> tuple[str, str, str]:
     speaker = config.get("huawei_speaker")
     if not isinstance(speaker, dict):
@@ -192,14 +222,46 @@ def _get_huawei_devices(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return valid_devices
 
 
+def _friendly_device_name(entity_state: dict[str, Any], fallback: str) -> str:
+    attributes = entity_state.get("attributes")
+    if not isinstance(attributes, dict):
+        return fallback
+    friendly_name = str(attributes.get("friendly_name") or "").strip()
+    if not friendly_name:
+        return fallback
+    display_name = re.sub(
+        r"\s*(?:响铃|铃声|ring(?:\s+device)?)\s*$",
+        "",
+        friendly_name,
+        flags=re.IGNORECASE,
+    ).strip()
+    return display_name or friendly_name
+
+
+def _build_runtime_huawei_devices(
+    config: dict[str, Any], states: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    devices = _get_huawei_devices(config)
+    for item in devices.values():
+        state = states.get(item["ring_entity_id"], {})
+        friendly_name = ""
+        attributes = state.get("attributes")
+        if isinstance(attributes, dict):
+            friendly_name = str(attributes.get("friendly_name") or "").strip()
+        item["friendly_name"] = friendly_name
+        item["display_name"] = _friendly_device_name(state, item["name"])
+    return devices
+
+
 def _device_names_text(devices: dict[str, dict[str, Any]]) -> str:
-    return "、".join(item["name"] for item in devices.values())
+    return "、".join(item["display_name"] for item in devices.values())
 
 
 def _resolve_huawei_device(
-    config: dict[str, Any], requested_device: str
+    config: dict[str, Any],
+    devices: dict[str, dict[str, Any]],
+    requested_device: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    devices = _get_huawei_devices(config)
     if not devices:
         return None, "Home Assistant 里还没有配置可响铃的华为设备"
 
@@ -221,6 +283,8 @@ def _resolve_huawei_device(
         candidates = {
             _normalize_alias(item["key"]),
             _normalize_alias(item["name"]),
+            _normalize_alias(item["display_name"]),
+            _normalize_alias(item["friendly_name"]),
             _normalize_alias(item["ring_entity_id"]),
             *(_normalize_alias(alias) for alias in item["aliases"]),
         }
@@ -244,7 +308,7 @@ def _resolve_huawei_device(
     if len(partial_matches) == 1:
         return next(iter(partial_matches.values())), None
     if len(partial_matches) > 1:
-        names = "、".join(item["name"] for item in partial_matches.values())
+        names = "、".join(item["display_name"] for item in partial_matches.values())
         return None, f"匹配到多部设备：{names}。请说明要找哪一部。"
 
     return None, f"没有找到“{requested_device}”。可选：{_device_names_text(devices)}"
@@ -356,13 +420,15 @@ async def find_huawei_device(
 ) -> ActionResponse:
     try:
         config = _get_plugin_config(conn)
-        target, message = _resolve_huawei_device(config, device)
+        base_url, api_key = _get_http_config(conn)
+        states = await _get_ha_states(base_url, api_key)
+        devices = _build_runtime_huawei_devices(config, states)
+        target, message = _resolve_huawei_device(config, devices, device)
         if target is None:
             return ActionResponse(
                 action=Action.RESPONSE, result=message, response=message
             )
 
-        base_url, api_key = _get_http_config(conn)
         await _post_ha_service(
             base_url,
             api_key,
@@ -370,7 +436,7 @@ async def find_huawei_device(
             "press",
             {"entity_id": target["ring_entity_id"]},
         )
-        result = f"已通过 Home Assistant 触发{target['name']}响铃"
+        result = f"已通过 Home Assistant 触发{target['display_name']}响铃"
         logger.bind(tag=TAG).info(
             f"huawei find device={target['key']} "
             f"entity={target['ring_entity_id']} status=ok"
