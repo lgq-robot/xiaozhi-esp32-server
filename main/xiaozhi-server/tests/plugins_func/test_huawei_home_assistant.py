@@ -190,3 +190,17 @@ async def test_ha_auth_error_is_reported_without_leaking_token(fake_httpx):
     assert "令牌无效" in result.result
     assert "test-token" not in result.result
     assert "test-token" not in result.response
+
+
+async def test_ha_token_file_is_supported(fake_httpx, tmp_path):
+    token_file = tmp_path / ".ha_token"
+    token_file.write_text("file-token\n", encoding="utf-8")
+    conn = _conn()
+    ha_config = conn.config["plugins"]["home_assistant"]
+    ha_config["api_key"] = ""
+    ha_config["api_key_file"] = str(token_file)
+
+    result = await control_huawei_speaker(conn, action="play")
+
+    assert result.action == Action.RECORD
+    assert fake_httpx.calls[0]["headers"]["Authorization"] == "Bearer file-token"

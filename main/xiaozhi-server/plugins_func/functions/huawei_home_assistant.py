@@ -6,6 +6,7 @@
 
 import re
 import unicodedata
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -116,6 +117,15 @@ def _get_http_config(conn: "ConnectionHandler") -> tuple[str, str]:
     config = _get_plugin_config(conn)
     base_url = str(config.get("base_url") or "").strip().rstrip("/")
     api_key = str(config.get("api_key") or "").strip()
+    if not api_key or "你的" in api_key or (
+        api_key.startswith("<") and api_key.endswith(">")
+    ):
+        api_key_file = str(config.get("api_key_file") or "").strip()
+        if api_key_file:
+            try:
+                api_key = Path(api_key_file).read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise ValueError("无法读取 Home Assistant 访问令牌文件") from exc
     if not base_url or not api_key:
         raise ValueError("Home Assistant 地址或访问令牌未配置")
     if not base_url.startswith(("http://", "https://")):
