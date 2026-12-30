@@ -84,6 +84,23 @@ def test_without_hass_functions_prompt_unchanged():
     assert conn.dialogue.system_messages == []
 
 
+def test_huawei_functions_inject_devices_and_strict_binding_instruction():
+    conn = FakeConn(
+        _plugin(
+            devices=[
+                "客厅,华为 AI 音箱 2e,media_player.ke_ting_aiyin_xiang_2e_speaker",
+                "找设备,华为 Pura70,button.pura70_ring_device",
+            ]
+        ),
+        functions=("control_huawei_speaker", "find_huawei_device"),
+    )
+    append_devices_to_prompt(conn)
+    assert "media_player.ke_ting_aiyin_xiang_2e_speaker" in conn.prompt
+    assert "control_huawei_speaker" in conn.prompt
+    assert "find_huawei_device" in conn.prompt
+    assert "不要自行猜测 entity_id" in conn.prompt
+
+
 def test_initialize_hass_handler_without_api_key_does_not_crash():
     """插件配置里没有 api_key 时，初始化不能以 TypeError 崩掉。
 

@@ -44,11 +44,23 @@ def append_devices_to_prompt(conn):
             )
         )
 
-        if "hass_get_state" in funcs or "hass_set_state" in funcs:
+        huawei_ha_functions = {"control_huawei_speaker", "find_huawei_device"}
+        if (
+            "hass_get_state" in funcs
+            or "hass_set_state" in funcs
+            or huawei_ha_functions.intersection(funcs)
+        ):
             prompt = "\n下面是我家智能设备列表（位置，设备名，entity_id），可以通过homeassistant控制\n"
             plugin_config = _hass_plugin_config(conn.config.get("plugins", {}))
             deviceStr = _devices_text(plugin_config.get("devices", ""))
             conn.prompt += prompt + deviceStr + "\n"
+            if huawei_ha_functions.intersection(funcs):
+                conn.prompt += (
+                    "控制客厅华为 AI 音箱 2e 时必须调用 control_huawei_speaker；"
+                    "查找或响铃已接入 Home Assistant 的华为手机、平板时，必须调用 "
+                    "find_huawei_device。不要自行猜测 entity_id，也不要直接调用其他 "
+                    "Home Assistant 服务。\n"
+                )
             # 更新提示词
             conn.dialogue.update_system_message(conn.prompt)
 
