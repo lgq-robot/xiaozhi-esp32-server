@@ -149,6 +149,8 @@ class TTSProvider(TTSProviderBase):
         self._pending_prefix = ""
         self.appId = config.get("appid")
         self.access_token = config.get("access_token")
+        # 新版火山控制台 API Key（X-Api-Key 单 Key 鉴权）；旧版 appid + access_token 继续兼容。
+        self.api_key = (config.get("api_key") or "").strip()
         self.cluster = config.get("cluster")
         self.resource_id = config.get("resource_id")
         self.resource_type = True if self.resource_id == "seed-tts-2.0" else False
@@ -200,7 +202,7 @@ class TTSProvider(TTSProviderBase):
 
         self.ws_url = config.get("ws_url")
         self.authorization = config.get("authorization")
-        self.header = {"Authorization": f"{self.authorization}{self.access_token}"}
+        self.header = {"Authorization": f"{self.authorization}{self.access_token or ''}"}
         enable_ws_reuse_value = config.get("enable_ws_reuse", True)
         self.enable_ws_reuse = False if str(enable_ws_reuse_value).lower() == 'false' else True
         self.tts_text = ""
@@ -210,9 +212,24 @@ class TTSProvider(TTSProviderBase):
         self._subtitle_positions = []
         self._subtitle_emitted = False
 
-        model_key_msg = check_model_key("TTS", self.access_token)
+        model_key_msg = check_model_key("TTS", self.api_key or self.access_token)
         if model_key_msg:
             logger.bind(tag=TAG).error(model_key_msg)
+
+    def _build_ws_header(self):
+        """火山 v3 双向流握手鉴权头（新版 API Key / 旧版 AppID+AccessToken 二选一）。"""
+        if self.api_key:
+            return {
+                "X-Api-Key": self.api_key,
+                "X-Api-Resource-Id": self.resource_id,
+                "X-Api-Connect-Id": uuid.uuid4(),
+            }
+        return {
+            "X-Api-App-Key": self.appId,
+            "X-Api-Access-Key": self.access_token,
+            "X-Api-Resource-Id": self.resource_id,
+            "X-Api-Connect-Id": uuid.uuid4(),
+        }
 
     async def open_audio_channels(self, conn):
         try:
@@ -245,12 +262,7 @@ class TTSProvider(TTSProviderBase):
             self._prepared_turn = None
             await self._cancel_monitor_task()
 
-            ws_header = {
-                "X-Api-App-Key": self.appId,
-                "X-Api-Access-Key": self.access_token,
-                "X-Api-Resource-Id": self.resource_id,
-                "X-Api-Connect-Id": uuid.uuid4(),
-            }
+            ws_header = self._build_ws_header()
             self.ws = await websockets.connect(
                 self.ws_url, additional_headers=ws_header, max_size=1000000000
             )
@@ -893,12 +905,7 @@ class TTSProvider(TTSProviderBase):
 
             async def _generate_audio():
                 # 创建新的WebSocket连接
-                ws_header = {
-                    "X-Api-App-Key": self.appId,
-                    "X-Api-Access-Key": self.access_token,
-                    "X-Api-Resource-Id": self.resource_id,
-                    "X-Api-Connect-Id": uuid.uuid4(),
-                }
+                ws_header = self._build_ws_header()
                 ws = await websockets.connect(
                     self.ws_url, additional_headers=ws_header, max_size=1000000000
                 )

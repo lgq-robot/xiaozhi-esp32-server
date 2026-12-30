@@ -29,6 +29,9 @@ class ASRProvider(ASRProviderBase):
         # 配置参数
         self.appid = str(config.get("appid"))
         self.access_token = config.get("access_token")
+        # 新版火山控制台的单个 API Key 鉴权（X-Api-Key）。
+        # 旧版控制台仍可用 appid + access_token（X-Api-App-Key / X-Api-Access-Key）。
+        self.api_key = (config.get("api_key") or "").strip()
         # 资源ID，用于区分不同的ASR模型（默认1.0模型小时版，v2版本使用seed-asr）
         self.resource_id = config.get("resource_id", "volc.bigasr.sauc.duration")
 
@@ -76,7 +79,9 @@ class ASRProvider(ASRProviderBase):
                 self.is_processing = True
                 # 建立新的WebSocket连接
                 headers = self.token_auth() if self.auth_method == "token" else None
-                logger.bind(tag=TAG).info(f"正在连接ASR服务，headers: {headers}")
+                logger.bind(
+                    tag=TAG
+                ).info(f"正在连接ASR服务，headers: {list(headers.keys()) if headers else None}")
 
                 self.asr_ws = await websockets.connect(
                     self.ws_url,
@@ -96,7 +101,9 @@ class ASRProvider(ASRProviderBase):
                     full_client_request.extend((len(payload_bytes)).to_bytes(4, "big"))
                     full_client_request.extend(payload_bytes)
 
-                    logger.bind(tag=TAG).info(f"发送初始化请求: {request_params}")
+                    logger.bind(tag=TAG).info(
+                        f"发送ASR初始化请求: reqid={request_params.get('request', {}).get('reqid')}"
+                    )
                     await self.asr_ws.send(full_client_request)
 
                     # 等待初始化响应
@@ -283,10 +290,6 @@ class ASRProvider(ASRProviderBase):
 
     def construct_request(self, reqid):
         req = {
-            "app": {
-                "appid": self.appid,
-                "token": self.access_token,
-            },
             "user": {"uid": self.uid},
             "request": {
                 "reqid": reqid,
@@ -309,6 +312,13 @@ class ASRProvider(ASRProviderBase):
                 "sample_rate": self.rate,
             },
         }
+        # 新版 API Key 鉴权时不需要请求体里的 app 字段；
+        # 旧版 appid + access_token 鉴权仍保留兼容。
+        if not self.api_key:
+            req["app"] = {
+                "appid": self.appid,
+                "token": self.access_token,
+            }
 
         # language参数仅在多语种模式下添加
         if self.enable_multilingual and self.language:
@@ -320,6 +330,12 @@ class ASRProvider(ASRProviderBase):
         return req
 
     def token_auth(self):
+        if self.api_key:
+            return {
+                "X-Api-Key": self.api_key,
+                "X-Api-Resource-Id": self.resource_id,
+                "X-Api-Connect-Id": str(uuid.uuid4()),
+            }
         return {
             "X-Api-App-Key": self.appid,
             "X-Api-Access-Key": self.access_token,
